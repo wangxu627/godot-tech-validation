@@ -1,8 +1,7 @@
 name: Release Web and Android
 
 on:
-  pull_request_target:
-    types: [closed]
+  push:
     branches: [main]
   # 首次安装工作流或修复配置后，只能重新发布 main 的当前提交。
   workflow_dispatch:
@@ -16,36 +15,46 @@ env:
 jobs:
   revision:
     if: >-
-      (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true &&
-      github.event.pull_request.base.ref == 'main') ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && !github.event.deleted && !github.event.forced))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       sha: ${{ steps.verify.outputs.sha }}
       version: ${{ steps.verify.outputs.version }}
     steps:
-      - name: Validate release SHA
-        id: candidate
-        env:
-          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
-          DISPATCH_SHA: ${{ github.sha }}
-        run: |
-          revision=$MERGE_SHA
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then revision=$DISPATCH_SHA; fi
-          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
-          printf 'sha=%s\n' "$revision" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ steps.candidate.outputs.sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Authorize only the exact main merge commit
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            prs=$(gh api --paginate --slurp "/repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls?per_page=100")
+            merged=$(jq -r --arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" \
+              -f tools/is_release_merge.jq <<< "$prs")
+            if [[ "$merged" != true ]]; then
+              printf '此提交不是合入 main 的 PR 的最终提交，跳过发版。\n'
+              exit 0
+            fi
+            printf '已确认此提交来自合入 main 的 PR。\n'
+          fi
+          printf 'approved=true\n' >> "$GITHUB_OUTPUT"
       - name: Verify that the exact commit is on main
+        if: steps.gate.outputs.approved == 'true'
         id: verify
         env:
-          REVISION: ${{ steps.candidate.outputs.sha }}
+          REVISION: ${{ github.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$REVISION"
           git merge-base --is-ancestor "$REVISION" refs/remotes/origin/main
@@ -54,6 +63,7 @@ jobs:
 
   build-web:
     needs: revision
+    if: needs.revision.outputs.sha != ''
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -82,6 +92,7 @@ jobs:
 
   build-android:
     needs: revision
+    if: needs.revision.outputs.sha != ''
     runs-on: ubuntu-latest
     timeout-minutes: 25
     environment: release

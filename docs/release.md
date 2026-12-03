@@ -1,6 +1,8 @@
 # 自动发版
 
-工作流固定使用 Godot 4.7.0 与同版本官方导出模板。`main` 上的 PR 已合并时才自动发版：先校验合并 SHA 属于 `origin/main`，再并行导出 Web 和 Android。不使用 PR 源分支，不在普通 PR 检查中读取发布密钥。不要强推 `main`，否则基于 Git 第一父链提交数的 Web 部署版本和 Android `versionCode` 不再保证递增。同一 SHA 重跑得到同一版本号；Android `versionName` 来自 `project.godot`。
+工作流固定使用 Godot 4.7.0 与同版本官方导出模板。由 `main` 的 `push` 事件启动，只在 GitHub API 确认该 SHA 恰好等于本仓库一个已合入 `main` 的 PR 的 `merge_commit_sha`，且该 SHA 属于 `origin/main` 时，才并行导出 Web 和 Android。直接推送普通提交只做门禁检查，不构建、不发版；关闭未合并的 PR 不发版。不使用 PR 源分支，不在普通 PR 检查中读取发布密钥。
+
+公开仓库保留 GitHub 的 [`pull_request_target` 默认保护](https://docs.github.com/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)，无需为自动发版放行该事件。不要强推 `main`，否则基于 Git 第一父链提交数的 Web 部署版本和 Android `versionCode` 不再保证递增。同一 SHA 重跑得到同一版本号；Android `versionName` 来自 `project.godot`。
 
 - **Web**：GL Compatibility、无多线程或原生扩展。输出 `web-dist` 整站和 `web-zip` ZIP；部署作业探活 `/_deploy/health` 后，通过 HTTPS PUT 将 ZIP 发到 `/_deploy/api/v1/projects/godot-tech-validation`，以合并 SHA 和第一父链提交数标记版本。`stale` 表示服务已保留较新的版本，不代表本次 SHA 已上线。
 - **Android**：包名 `io.github.wangxu627.godottechvalidation`，ARM64 APK，使用 Godot 的 Android 16（API 36）标准模板，不需要 Gradle、NDK 或第三方 Android 插件。构建仅生成未签名中间文件，随后使用正式密钥和 Build-tools 36.0.0 签名；签名、16 KiB 对齐、包名和版本全部验证通过才上传 APK。不要更改已有安装的包名或签名证书，否则不能覆盖升级。
@@ -23,4 +25,4 @@
 
 ## 本地验证
 
-运行 `python3 -m unittest discover -s tests -p 'test_*.py' -v`。安装 Godot 4.7 和官方模板后，运行 `python3 tools/export.py Web`（可指定 `--godot /path/to/godot`）。设好 `JAVA_HOME`、`ANDROID_HOME` 并安装 Android Build-tools 36.0.0 后，可运行 `python3 tools/export.py Android` 验证未签名 APK；本地签名验证请使用一次性测试密钥，再运行 `python3 tools/android_signing.py --build-tools "$ANDROID_HOME/build-tools/36.0.0"`。导出使用新的 `build/web` 或 `build/android`，重跑前先移走对应的旧目录。
+安装 `jq`，然后运行 `python3 -m unittest discover -s tests -p 'test_*.py' -v`。安装 Godot 4.7 和官方模板后，运行 `python3 tools/export.py Web`（可指定 `--godot /path/to/godot`）。设好 `JAVA_HOME`、`ANDROID_HOME` 并安装 Android Build-tools 36.0.0 后，可运行 `python3 tools/export.py Android` 验证未签名 APK；本地签名验证请使用一次性测试密钥，再运行 `python3 tools/android_signing.py --build-tools "$ANDROID_HOME/build-tools/36.0.0"`。导出使用新的 `build/web` 或 `build/android`，重跑前先移走对应的旧目录。
