@@ -1,0 +1,224 @@
+name: Release Web and Android
+
+on:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+  # 首次安装工作流或修复配置后，只能重新发布 main 的当前提交。
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  GODOT_VERSION: '4.7.0'
+  ANDROID_BUILD_TOOLS: '36.0.0'
+
+jobs:
+  revision:
+    if: >-
+      (github.event_name == 'pull_request_target' && github.event.pull_request.merged == true &&
+      github.event.pull_request.base.ref == 'main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.verify.outputs.sha }}
+      version: ${{ steps.verify.outputs.version }}
+    steps:
+      - name: Validate release SHA
+        id: candidate
+        env:
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+          DISPATCH_SHA: ${{ github.sha }}
+        run: |
+          revision=$MERGE_SHA
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then revision=$DISPATCH_SHA; fi
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          printf 'sha=%s\n' "$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ steps.candidate.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify that the exact commit is on main
+        id: verify
+        env:
+          REVISION: ${{ steps.candidate.outputs.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          git merge-base --is-ancestor "$REVISION" refs/remotes/origin/main
+          version=$(git rev-list --first-parent --count HEAD)
+          printf 'sha=%s\nversion=%s\n' "$REVISION" "$version" >> "$GITHUB_OUTPUT"
+
+  build-web:
+    needs: revision
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.revision.outputs.sha }}
+          persist-credentials: false
+      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6 # v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+          include-templates: true
+      - run: python3 tools/export.py Web
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: web-dist
+          path: build/web/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: web-zip
+          path: dist/godot-tech-validation-web.zip
+          if-no-files-found: error
+
+  build-android:
+    needs: revision
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.revision.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate signing configuration before building
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: python3 tools/android_signing.py --validate-only
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Ensure Android build-tools match the Godot 4.7 template
+        run: sdkmanager --install 'platform-tools' "build-tools;$ANDROID_BUILD_TOOLS"
+      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6 # v2
+        with:
+          version: ${{ env.GODOT_VERSION }}
+          use-dotnet: false
+          include-templates: true
+      - name: Export unsigned APK
+        run: python3 tools/export.py Android
+      - name: Sign and verify release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_ALIAS: ${{ secrets.ANDROID_KEYSTORE_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: python3 tools/android_signing.py --build-tools "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-apk
+          path: dist/godot-tech-validation-android.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: android-version
+          path: build/android/version.json
+          if-no-files-found: error
+
+  deploy-web:
+    needs: [revision, build-web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check deployment service from the runner
+        env:
+          ORIGIN: ${{ vars.WEB_DEPLOY_ORIGIN }}
+        run: |
+          if [[ ! "$ORIGIN" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ ]]; then
+            printf '::error::WEB_DEPLOY_ORIGIN 必须为 HTTPS 源地址，不含路径或尾部斜杠。\n'
+            exit 1
+          fi
+          health="$RUNNER_TEMP/web-deploy-health.json"
+          status=$(curl --silent --show-error --proto '=https' --connect-timeout 5 --max-time 10 \
+            --output "$health" --write-out '%{http_code}' "$ORIGIN/_deploy/health")
+          if [[ "$status" != 200 ]] || ! jq -e '.status == "ok"' "$health" >/dev/null; then
+            printf '::error::部署探活未返回 HTTP 200 和状态 ok（HTTP %s），未上传 ZIP。\n' "$status"
+            exit 1
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: web-zip
+          path: deployment
+      - name: Upload the Web ZIP over HTTPS
+        env:
+          ORIGIN: ${{ vars.WEB_DEPLOY_ORIGIN }}
+          TOKEN: ${{ secrets.WEB_DEPLOY_TOKEN }}
+          VERSION: ${{ needs.revision.outputs.version }}
+          REVISION: ${{ needs.revision.outputs.sha }}
+        run: |
+          set -o pipefail
+          if [[ ! "$TOKEN" =~ ^[0-9a-f]{64}$ ]]; then
+            printf '::error::请核对仓库密钥 WEB_DEPLOY_TOKEN 是否为项目的 64 位小写十六进制令牌。\n'
+            exit 1
+          fi
+          result="$RUNNER_TEMP/web-deploy-result.json"
+          status=$(printf 'Authorization: Bearer %s\n' "$TOKEN" |
+            curl --no-progress-meter --show-error --proto '=https' --connect-timeout 10 --max-time 2100 \
+              --speed-limit 1024 --speed-time 30 --header @- --header 'Content-Type: application/zip' \
+              --header "X-Deploy-Version: $VERSION" --header "X-Deploy-Revision: $REVISION" \
+              --upload-file deployment/godot-tech-validation-web.zip --output "$result" \
+              --write-out '%{http_code}' "$ORIGIN/_deploy/api/v1/projects/godot-tech-validation")
+          case "$status" in
+            201) jq -e '.result == "deployed"' "$result" ;;
+            200) jq -e '.result == "unchanged" or .result == "stale"' "$result" ;;
+            *) printf '::error::Web 部署失败，HTTP %s。\n' "$status"; exit 1 ;;
+          esac
+          printf 'Web 部署 HTTP %s：%s\n' "$status" "$(jq -r '.result' "$result")"
+
+  publish-release:
+    needs: [revision, build-web, build-android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ needs.revision.outputs.sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: '{web-zip,android-apk,android-version}'
+          path: downloaded
+      - name: Prepare release assets
+        run: |
+          mkdir assets
+          cp downloaded/web-zip/godot-tech-validation-web.zip assets/
+          cp downloaded/android-apk/godot-tech-validation-android.apk assets/
+          cd assets
+          sha256sum godot-tech-validation-web.zip godot-tech-validation-android.apk > SHA256SUMS.txt
+      - name: Publish or resume the draft for this SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REVISION: ${{ needs.revision.outputs.sha }}
+        run: |
+          tag="build-$REVISION"
+          draft=$(gh release view "$tag" --json isDraft --jq '.isDraft') || draft=missing
+          if [[ "$draft" == false ]]; then
+            printf 'Release %s 已经发布，不替换现有资产。\n' "$tag"
+            exit 0
+          fi
+          if [[ "$draft" == missing ]]; then
+            name=$(jq -er '.version_name' downloaded/android-version/version.json)
+            code=$(jq -er '.version_code' downloaded/android-version/version.json)
+            gh release create "$tag" --target "$REVISION" --draft \
+              --title "Build ${REVISION:0:8} (v$name, code $code)" \
+              --notes "自动构建自 main 提交 $REVISION。"
+          fi
+          gh release upload "$tag" assets/godot-tech-validation-web.zip \
+            assets/godot-tech-validation-android.apk assets/SHA256SUMS.txt --clobber
+          gh release edit "$tag" --draft=false
