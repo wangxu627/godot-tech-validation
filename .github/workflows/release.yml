@@ -102,9 +102,20 @@ jobs:
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
-          java-version: '17'
-      - name: Ensure Android build-tools match the Godot 4.7 template
-        run: sdkmanager --install 'platform-tools' "build-tools;$ANDROID_BUILD_TOOLS"
+          java-version: '21'
+      # ubuntu-latest 不保证 sdkmanager 在 PATH 中，由 Action 准备 SDK 和许可。
+      - name: Set up Android SDK and Godot 4.7 build-tools
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+          packages: 'platform-tools build-tools;${{ env.ANDROID_BUILD_TOOLS }}'
+      - name: Verify the Android SDK paths before export
+        run: |
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          for tool in apksigner aapt2 zipalign; do
+            test -x "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/$tool"
+          done
       - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6 # v2
         with:
           version: ${{ env.GODOT_VERSION }}
