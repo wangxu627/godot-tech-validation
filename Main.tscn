@@ -56,6 +56,7 @@ theme_override_font_sizes/font_size = 15
 modulate = Color(0.62, 0.68, 0.78, 1)
 text = "使用给定数字图集切出 0~9，支持指定目标数字与旋转模糊"
 horizontal_alignment = 1
+autowrap_mode = 3
 
 [node name="Reels" type="HBoxContainer" parent="Panel/VBox"]
 alignment = 1
@@ -90,3 +91,4 @@ theme_override_font_sizes/font_size = 14
 modulate = Color(0.58, 0.64, 0.74, 1)
 text = "组件 API：spin_to(0~9) 指定目标数字，set_value(0~9) 立即显示；旋转时自动叠加纵向运动模糊。"
 horizontal_alignment = 1
+autowrap_mode = 3

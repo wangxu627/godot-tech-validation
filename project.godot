@@ -12,7 +12,7 @@ config_version=5
 
 config/name="Godot Tech Validation"
 config/version="0.1.0"
-run/main_scene="uid://bheww8c6no74a"
+run/main_scene="res://menu/Menu.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://assets/bottombar/icon_helmet.png"
 
