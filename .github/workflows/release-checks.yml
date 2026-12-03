@@ -16,3 +16,19 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+
+  godot-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6 # v2
+        with:
+          version: '4.7.0'
+          use-dotnet: false
+          include-templates: false
+      - run: godot --headless --editor --import --quit
+      - run: godot --headless -s res://tests/verify_bottom_bar.gd
+      - run: godot --headless -s res://tests/verify_menu.gd
