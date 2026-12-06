@@ -152,9 +152,11 @@ jobs:
           if-no-files-found: error
 
   deploy-web:
-    needs: [revision, build-web]
+    # ZIP 不再由 runner 直传：跨境实测只有 24 KB/s，30 MiB 要 21 分钟。
+    # 等发布作业把 godot-tech-validation-web.zip 传进 Release，服务端按提交 SHA 自己取，约 25 秒。
+    needs: [revision, build-web, publish-release]
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - name: Check deployment service from the runner
         env:
@@ -168,14 +170,10 @@ jobs:
           status=$(curl --silent --show-error --proto '=https' --connect-timeout 5 --max-time 10 \
             --output "$health" --write-out '%{http_code}' "$ORIGIN/_deploy/health")
           if [[ "$status" != 200 ]] || ! jq -e '.status == "ok"' "$health" >/dev/null; then
-            printf '::error::部署探活未返回 HTTP 200 和状态 ok（HTTP %s），未上传 ZIP。\n' "$status"
+            printf '::error::部署探活未返回 HTTP 200 和状态 ok（HTTP %s），未触发部署。\n' "$status"
             exit 1
           fi
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: web-zip
-          path: deployment
-      - name: Upload the Web ZIP over HTTPS
+      - name: Ask the service to pull the Web ZIP from the release
         env:
           ORIGIN: ${{ vars.WEB_DEPLOY_ORIGIN }}
           TOKEN: ${{ secrets.WEB_DEPLOY_TOKEN }}
@@ -189,17 +187,27 @@ jobs:
           fi
           result="$RUNNER_TEMP/web-deploy-result.json"
           status=$(printf 'Authorization: Bearer %s\n' "$TOKEN" |
-            curl --no-progress-meter --show-error --proto '=https' --connect-timeout 10 --max-time 2100 \
-              --speed-limit 1024 --speed-time 30 --header @- --header 'Content-Type: application/zip' \
-              --header "X-Deploy-Version: $VERSION" --header "X-Deploy-Revision: $REVISION" \
-              --upload-file deployment/godot-tech-validation-web.zip --output "$result" \
-              --write-out '%{http_code}' "$ORIGIN/_deploy/api/v1/projects/godot-tech-validation")
+            curl --no-progress-meter --show-error --proto '=https' --connect-timeout 10 --max-time 300 \
+              --header @- --header 'Content-Type: application/json' \
+              --data '{"version":'"$VERSION"',"revision":"'"$REVISION"'"}' \
+              --output "$result" --write-out '%{http_code}' \
+              "$ORIGIN/_deploy/api/v1/projects/godot-tech-validation/from-release")
           case "$status" in
-            201) jq -e '.result == "deployed"' "$result" ;;
-            200) jq -e '.result == "unchanged" or .result == "stale"' "$result" ;;
-            *) printf '::error::Web 部署失败，HTTP %s。\n' "$status"; exit 1 ;;
+            201) expected=deployed ;;
+            200)
+              if jq -e --argjson version "$VERSION" '.result == "stale" and (.version | type == "number") and .version > $version' "$result" >/dev/null; then
+                printf '::notice::部署服务已保留更高版本，本次 SHA 未上线。\n'
+                exit 0
+              fi
+              expected=unchanged ;;
+            *) printf '::error::Web 部署失败，HTTP %s。\n' "$status"; jq -r '.error // empty' "$result" || true; exit 1 ;;
           esac
-          printf 'Web 部署 HTTP %s：%s\n' "$status" "$(jq -r '.result' "$result")"
+          if ! jq -e --arg expected "$expected" --arg revision "$REVISION" --argjson version "$VERSION" \
+            '.result == $expected and .revision == $revision and .version == $version' "$result" >/dev/null; then
+            printf '::error::Web 部署响应中的结果、版本或 SHA 与本次发布不符。\n'
+            exit 1
+          fi
+          printf 'Web 部署 HTTP %s：%s，版本 %s (%s)\n' "$status" "$expected" "$VERSION" "$REVISION"
 
   publish-release:
     needs: [revision, build-web, build-android]
