@@ -75,6 +75,9 @@ def force_unsigned(presets: str) -> str:
     result, count = re.subn(r"^package/signed=(true|false)$", "package/signed=false", presets, flags=re.M)
     if count > 1:
         raise ValueError("export_presets.cfg 中 package/signed 超过一处")
+    # Godot validates keystore fields even for unsigned exports when a path is set.
+    for key in ("keystore/release", "keystore/release_user", "keystore/release_password"):
+        result = re.sub(rf'^{key}="[^"]*"$', f'{key}=""', result, flags=re.M)
     return result
 
 
