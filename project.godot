@@ -16,10 +16,14 @@ run/main_scene="res://menu/Menu.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/icon="res://assets/bottombar/icon_helmet.png"
 
+[gui]
+
+theme/custom_font="res://assets/fonts/NotoSansSC-Medium-Subset.otf"
+
 [display]
 
-window/size/viewport_width=832
-window/size/viewport_height=1792
+window/size/viewport_width=720
+window/size/viewport_height=1600
 window/stretch/mode="canvas_items"
 
 [rendering]

@@ -15,7 +15,7 @@ func _check(condition: bool, message: String) -> void:
 
 func _run() -> void:
 	_check(ProjectSettings.get_setting("application/run/main_scene") == "res://menu/Menu.tscn", "主场景应为 Menu")
-	root.size = Vector2i(832, 1792)
+	root.size = Vector2i(720, 1600)
 	var menu = load("res://menu/Menu.tscn").instantiate()
 	root.add_child(menu)
 	await process_frame
@@ -35,7 +35,7 @@ func _run() -> void:
 		_check(demo != null and demo.is_inside_tree(), "%s 未打开" % entry.id)
 		_check(not menu.get_node("Menu").visible and back.is_visible_in_tree(), "%s 的返回按钮不可见" % entry.id)
 		if demo != null:
-			_check(absf(demo.size.x - 832.0) < 1.0 and demo.size.y <= 1792.0, "%s 超出竖屏布局" % entry.id)
+			_check(absf(demo.size.x - 720.0) < 1.0 and demo.size.y <= 1600.0, "%s 超出竖屏布局" % entry.id)
 		if demo != null and entry.tabs > 0:
 			var bar: BottomBar = demo.get_node("BottomBar")
 			_check(bar._order.size() == entry.tabs, "%s 标签数量不正确" % entry.id)
