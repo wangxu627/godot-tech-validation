@@ -5,7 +5,7 @@
 公开仓库保留 GitHub 的 [`pull_request_target` 默认保护](https://docs.github.com/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target)，无需为自动发版放行该事件。不要强推 `main`，否则基于 Git 第一父链提交数的 Web 部署版本和 Android `versionCode` 不再保证递增。同一 SHA 重跑得到同一版本号；Android `versionName` 来自 `project.godot`。
 
 - **Web**：GL Compatibility、无多线程或原生扩展。输出 `web-dist` 整站和 `web-zip` ZIP；部署作业探活 `/_deploy/health` 后，通过 HTTPS PUT 将 ZIP 发到 `/_deploy/api/v1/projects/godot-tech-validation`，以合并 SHA 和第一父链提交数标记版本。`stale` 表示服务已保留较新的版本，不代表本次 SHA 已上线。
-- **Android**：包名 `io.github.wangxu627.godottechvalidation`，ARM64 APK，使用 Godot 的 Android 16（API 36）标准模板，不需要 Gradle、NDK 或第三方 Android 插件。构建仅生成未签名中间文件，随后使用正式密钥和 Build-tools 36.0.0 签名；签名、16 KiB 对齐、包名和版本全部验证通过才上传 APK。不要更改已有安装的包名或签名证书，否则不能覆盖升级。
+- **Android**：包名 `com.moonrabbitstudio.godottechvalidation`，ARM64 APK，使用 Godot 的 Android 16（API 36）标准模板，不需要 Gradle、NDK 或第三方 Android 插件。构建仅生成未签名中间文件，随后使用正式密钥和 Build-tools 36.0.0 签名；签名、16 KiB 对齐、包名和版本全部验证通过才上传 APK。后续不要随意更改包名或签名证书，否则不能覆盖升级。
 - **GitHub Release**：两个构建均成功后，按 `build-<完整 SHA>` 创建或补齐草稿，上传 `godot-tech-validation-web.zip`、`godot-tech-validation-android.apk`、`SHA256SUMS.txt` 后转为正式 Release；已发布的同 SHA Release 不覆盖。在线 Web 部署和 GitHub Release 相互独立：Android 签名失败不阻止 Web 部署，Web 部署失败也不影响已构建资产的 Release。
 
 ## 首次启用前配置
