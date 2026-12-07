@@ -1,0 +1,20 @@
+{
+  "slug": "godot-tech-validation",
+  "package": "io.github.wangxu627.godottechvalidation",
+  "version": {
+    "first_parent_offset": 0,
+    "name_source": "project",
+    "monotonic_preset": false
+  },
+  "android": {
+    "gradle": false,
+    "sign_in_godot": false,
+    "plugins": [],
+    "plugin_files": [],
+    "plugin_configs": [],
+    "admob_app_id": null
+  },
+  "export": {
+    "strip_autoloads": []
+  }
+}

@@ -8,14 +8,20 @@ permissions:
   contents: read
 
 jobs:
-  tests:
+  python-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+      - name: Run Python tests
+        run: |
+          if [[ -d tests ]]; then
+            python3 -m unittest discover -s tests -p 'test_*.py' -v
+          else
+            echo "No Python tests directory."
+          fi
 
   godot-tests:
     runs-on: ubuntu-latest
@@ -30,5 +36,12 @@ jobs:
           use-dotnet: false
           include-templates: false
       - run: godot --headless --editor --import --quit
-      - run: godot --headless -s res://tests/verify_bottom_bar.gd
-      - run: godot --headless -s res://tests/verify_menu.gd
+      - name: Run configured Godot tests
+        run: |
+          if [[ -f tools/ci_godot_tests.txt ]]; then
+            while IFS= read -r script; do
+              [[ -z "$script" || "$script" == \#* ]] && continue
+              echo "==> $script"
+              godot --headless --fixed-fps 60 --script "$script"
+            done < tools/ci_godot_tests.txt
+          fi
