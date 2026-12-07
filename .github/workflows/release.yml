@@ -11,6 +11,7 @@ permissions: {}
 env:
   GODOT_VERSION: '4.7.0'
   ANDROID_BUILD_TOOLS: '36.0.0'
+  ANDROID_NDK: '28.1.13356709'
 
 jobs:
   revision:
@@ -26,12 +27,20 @@ jobs:
     outputs:
       sha: ${{ steps.verify.outputs.sha }}
       version: ${{ steps.verify.outputs.version }}
+      slug: ${{ steps.config.outputs.slug }}
+      gradle: ${{ steps.config.outputs.gradle }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Read release configuration
+        id: config
+        run: |
+          slug=$(jq -er '.slug' tools/release_project.json)
+          gradle=$(jq -r '.android.gradle // false' tools/release_project.json)
+          printf 'slug=%s\ngradle=%s\n' "$slug" "$gradle" >> "$GITHUB_OUTPUT"
       - name: Authorize only the exact main merge commit
         id: gate
         env:
@@ -58,7 +67,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$REVISION"
           git merge-base --is-ancestor "$REVISION" refs/remotes/origin/main
-          version=$(git rev-list --first-parent --count HEAD)
+          version=$(python3 tools/export.py release-number)
           printf 'sha=%s\nversion=%s\n' "$REVISION" "$version" >> "$GITHUB_OUTPUT"
 
   build-web:
@@ -87,14 +96,14 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: web-zip
-          path: dist/godot-tech-validation-web.zip
+          path: dist/${{ needs.revision.outputs.slug }}-web.zip
           if-no-files-found: error
 
   build-android:
     needs: revision
     if: needs.revision.outputs.sha != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     environment: release
     permissions:
       contents: read
@@ -114,8 +123,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      # ubuntu-latest 不保证 sdkmanager 在 PATH 中，由 Action 准备 SDK 和许可。
-      - name: Set up Android SDK and Godot 4.7 build-tools
+      - name: Set up Android SDK for Gradle plugins
+        if: needs.revision.outputs.gradle == 'true'
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          accept-android-sdk-licenses: true
+          log-accepted-android-sdk-licenses: false
+          packages: 'platform-tools platforms;android-35 build-tools;${{ env.ANDROID_BUILD_TOOLS }} ndk;${{ env.ANDROID_NDK }}'
+      - name: Set up Android SDK for standard export
+        if: needs.revision.outputs.gradle != 'true'
         uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           accept-android-sdk-licenses: true
@@ -127,13 +143,26 @@ jobs:
           for tool in apksigner aapt2 zipalign; do
             test -x "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/$tool"
           done
+          if [[ "${{ needs.revision.outputs.gradle }}" == true ]]; then
+            test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+            test -f "$ANDROID_HOME/ndk/$ANDROID_NDK/source.properties"
+          fi
       - uses: chickensoft-games/setup-godot@ac93246ea68518a384c1c280a496e5989341f2f6 # v2
         with:
           version: ${{ env.GODOT_VERSION }}
           use-dotnet: false
           include-templates: true
+      - name: Set up Java 17 for Gradle export
+        if: needs.revision.outputs.gradle == 'true'
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle cache
+        if: needs.revision.outputs.gradle == 'true'
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
       - name: Export unsigned APK
-        run: python3 tools/export.py Android
+        run: python3 tools/export.py Android --unsigned
       - name: Sign and verify release APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -143,7 +172,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: android-apk
-          path: dist/godot-tech-validation-android.apk
+          path: dist/${{ needs.revision.outputs.slug }}-android.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
@@ -153,7 +182,7 @@ jobs:
 
   deploy-web:
     # ZIP 不再由 runner 直传：跨境实测只有 24 KB/s，30 MiB 要 21 分钟。
-    # 等发布作业把 godot-tech-validation-web.zip 传进 Release，服务端按提交 SHA 自己取，约 25 秒。
+    # 等发布作业把 Web ZIP 传进 Release，服务端按提交 SHA 自己取，约 25 秒。
     needs: [revision, build-web, publish-release]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -179,6 +208,7 @@ jobs:
           TOKEN: ${{ secrets.WEB_DEPLOY_TOKEN }}
           VERSION: ${{ needs.revision.outputs.version }}
           REVISION: ${{ needs.revision.outputs.sha }}
+          SLUG: ${{ needs.revision.outputs.slug }}
         run: |
           set -o pipefail
           if [[ ! "$TOKEN" =~ ^[0-9a-f]{64}$ ]]; then
@@ -191,7 +221,7 @@ jobs:
               --header @- --header 'Content-Type: application/json' \
               --data '{"version":'"$VERSION"',"revision":"'"$REVISION"'"}' \
               --output "$result" --write-out '%{http_code}' \
-              "$ORIGIN/_deploy/api/v1/projects/godot-tech-validation/from-release")
+              "$ORIGIN/_deploy/api/v1/projects/$SLUG/from-release")
           case "$status" in
             201) expected=deployed ;;
             200)
@@ -224,12 +254,14 @@ jobs:
           pattern: '{web-zip,android-apk,android-version}'
           path: downloaded
       - name: Prepare release assets
+        env:
+          SLUG: ${{ needs.revision.outputs.slug }}
         run: |
           mkdir assets
-          cp downloaded/web-zip/godot-tech-validation-web.zip assets/
-          cp downloaded/android-apk/godot-tech-validation-android.apk assets/
+          cp "downloaded/web-zip/$SLUG-web.zip" assets/
+          cp "downloaded/android-apk/$SLUG-android.apk" assets/
           cd assets
-          sha256sum godot-tech-validation-web.zip godot-tech-validation-android.apk > SHA256SUMS.txt
+          sha256sum "$SLUG-web.zip" "$SLUG-android.apk" > SHA256SUMS.txt
       - name: Publish or resume the draft for this SHA
         env:
           GH_TOKEN: ${{ github.token }}
@@ -249,6 +281,6 @@ jobs:
               --title "Build ${REVISION:0:8} (v$name, code $code)" \
               --notes "自动构建自 main 提交 $REVISION。"
           fi
-          gh release upload "$tag" assets/godot-tech-validation-web.zip \
-            assets/godot-tech-validation-android.apk assets/SHA256SUMS.txt --clobber
+          gh release upload "$tag" "assets/${{ needs.revision.outputs.slug }}-web.zip" \
+            "assets/${{ needs.revision.outputs.slug }}-android.apk" assets/SHA256SUMS.txt --clobber
           gh release edit "$tag" --draft=false

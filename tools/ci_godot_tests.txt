@@ -1,0 +1,2 @@
+tests/verify_bottom_bar.gd
+tests/verify_menu.gd
