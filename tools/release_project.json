@@ -1,6 +1,6 @@
 {
   "slug": "godot-tech-validation",
-  "package": "io.github.wangxu627.godottechvalidation",
+  "package": "com.moonrabbitstudio.godottechvalidation",
   "version": {
     "first_parent_offset": 0,
     "name_source": "project",
