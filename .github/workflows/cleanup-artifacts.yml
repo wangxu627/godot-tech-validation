@@ -1,0 +1,77 @@
+name: Cleanup Old Artifacts
+
+on:
+  schedule:
+    # 每天北京时间凌晨 2:00 执行（UTC 18:00）
+    - cron: '0 18 * * *'
+  # 允许在 Actions 页面手动触发测试或按需清零
+  workflow_dispatch:
+    inputs:
+      max_days:
+        description: '保留最近多少天内的 Artifacts（填 0 表示全部清理）'
+        required: false
+        default: '1'
+        type: string
+      max_count:
+        description: '最多保留多少个最新 Artifacts（填 0 表示全部清理）'
+        required: false
+        default: '3'
+        type: string
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Delete old or excess artifacts
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const rawDays = '${{ inputs.max_days }}';
+            const rawCount = '${{ inputs.max_count }}';
+            const MAX_DAYS = rawDays === '' ? 1 : Number(rawDays);
+            const MAX_COUNT = rawCount === '' ? 3 : Number(rawCount);
+
+            if (!Number.isFinite(MAX_DAYS) || MAX_DAYS < 0 || !Number.isFinite(MAX_COUNT) || MAX_COUNT < 0) {
+              throw new Error(`Invalid inputs: max_days=${rawDays}, max_count=${rawCount}`);
+            }
+
+            const cutoffTime = Date.now() - MAX_DAYS * 24 * 60 * 60 * 1000;
+
+            // 获取仓库所有未过期的 Artifacts
+            const artifacts = await github.paginate(
+              github.rest.actions.listArtifactsForRepo,
+              {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                per_page: 100,
+              }
+            );
+
+            // 按创建时间倒序排列（最新的在前）
+            const activeArtifacts = artifacts
+              .filter(a => !a.expired)
+              .sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+
+            let deletedCount = 0;
+
+            for (let i = 0; i < activeArtifacts.length; i++) {
+              const artifact = activeArtifacts[i];
+              const createdTime = new Date(artifact.created_at).getTime();
+
+              // 满足任一条件即删除：超出保留数量，或超过保留天数
+              if (i >= MAX_COUNT || createdTime < cutoffTime) {
+                console.log(`Deleting: ${artifact.name} (ID: ${artifact.id}, Created: ${artifact.created_at})`);
+                await github.rest.actions.deleteArtifact({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  artifact_id: artifact.id,
+                });
+                deletedCount++;
+              }
+            }
+
+            console.log(`清理完成，共删除 ${deletedCount} 个 Artifacts（保留上限：${MAX_DAYS} 天 / 最新 ${MAX_COUNT} 个）。`);

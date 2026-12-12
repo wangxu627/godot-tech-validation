@@ -90,13 +90,9 @@ jobs:
       - run: python3 tools/export.py Web
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: web-dist
-          path: build/web/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
           name: web-zip
           path: dist/${{ needs.revision.outputs.slug }}-web.zip
+          retention-days: 1
           if-no-files-found: error
 
   build-android:
@@ -173,11 +169,13 @@ jobs:
         with:
           name: android-apk
           path: dist/${{ needs.revision.outputs.slug }}-android.apk
+          retention-days: 1
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: android-version
           path: build/android/version.json
+          retention-days: 1
           if-no-files-found: error
 
   deploy-web:
@@ -245,6 +243,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      actions: write
     concurrency:
       group: release-${{ needs.revision.outputs.sha }}
       cancel-in-progress: false
@@ -284,3 +283,13 @@ jobs:
           gh release upload "$tag" "assets/${{ needs.revision.outputs.slug }}-web.zip" \
             "assets/${{ needs.revision.outputs.slug }}-android.apk" assets/SHA256SUMS.txt --clobber
           gh release edit "$tag" --draft=false
+      - name: Clean up temporary run artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          ids=$(gh api --paginate "/repos/$GH_REPO/actions/runs/$RUN_ID/artifacts?per_page=100" --jq '.artifacts[].id') || exit 0
+          for id in $ids; do
+            gh api -X DELETE "/repos/$GH_REPO/actions/artifacts/$id" || true
+          done
